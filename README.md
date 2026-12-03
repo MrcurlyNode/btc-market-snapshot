@@ -1,0 +1,103 @@
+# btc-market-snapshot
+
+A zero-dependency Python 3 CLI that prints a live Bitcoin (or any USDT/USDC pair) market snapshot: spot and mark price, 24h change and volume, perpetual funding rate, open interest, and the best bid/ask spread.
+
+Bybit is queried first. If Bybit is unreachable or returns an error, the tool automatically falls back to OKX so it keeps working across regions.
+
+## Requirements
+
+- Python 3.9+
+- No third-party packages. The tool uses only the standard library (`urllib.request`, `json`, `argparse`, `dataclasses`).
+
+## Quick start
+
+```bash
+git clone https://github.com/MrcurlyNode/btc-market-snapshot.git
+cd btc-market-snapshot
+python3 btc_snapshot.py
+```
+
+## Example output
+
+```
+BTC Market Snapshot
+────────────────────────────────────────────
+Exchange        bybit
+Symbol          BTCUSDT
+Fetched (UTC)   2026-12-03 21:36:12 UTC
+
+Spot price      54,002.70 USDT
+Mark price      54,010.00 USDT
+24h change      -10.00%
+24h volume      40,000.25 BTC  (2.10B USDT)
+
+Funding rate    0.0050%  (0.00005000)
+Next funding    2026-12-04 00:00:00 UTC
+Open interest   75,000.50 BTC  (4.05B USDT)
+
+Best bid        54,000.00
+Best ask        54,005.40
+Spread          5.40 USDT  (1.00 bps)
+```
+
+Machine-readable mode:
+
+```bash
+python3 btc_snapshot.py --json
+```
+
+```json
+{
+  "exchange": "bybit",
+  "symbol": "BTCUSDT",
+  "spot_price": 54002.7,
+  "mark_price": 54010.0,
+  "change_24h_pct": -10.0,
+  "volume_24h_base": 40000.25,
+  "volume_24h_quote": 2100000000.5,
+  "funding_rate": 0.00005,
+  "next_funding_time_utc": "2026-12-04 00:00:00 UTC",
+  "open_interest_base": 75000.5,
+  "open_interest_quote": 4050000000.0,
+  "bid": 54000.0,
+  "ask": 54005.4,
+  "spread": 5.4,
+  "spread_bps": 1.0
+}
+```
+
+## CLI options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `--symbol` | `BTCUSDT` | Trading pair. Accepts compact (`ETHUSDT`) or dashed (`ETH-USDT`) forms. |
+| `--exchange` | `auto` | `auto` (Bybit, then OKX), or force `bybit` / `okx`. |
+| `--json` | off | Print a JSON object instead of the aligned table. |
+
+```bash
+python3 btc_snapshot.py --symbol ETHUSDT
+python3 btc_snapshot.py --exchange okx --json
+```
+
+Spread is reported both in quote currency and in basis points relative to the mid price: `(ask - bid) / mid * 10_000`.
+
+Funding timestamps are always shown in UTC.
+
+## Tests
+
+Tests mock HTTP responses and run fully offline:
+
+```bash
+python3 -m unittest discover -s tests -v
+```
+
+## How it works
+
+1. **Bybit (primary)** — one spot ticker and one linear perpetual ticker cover last/mark price, 24h change, volume, funding, next funding time, open interest, and the top of book.
+2. **OKX (fallback)** — spot ticker, mark price, funding rate, and open interest endpoints are combined into the same snapshot shape.
+
+Public market-data endpoints only. No API keys and no account data.
+
+## License
+
+MIT License. Copyright (c) 2026 Mr.Curly.
