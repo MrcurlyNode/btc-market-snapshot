@@ -73,10 +73,28 @@ python3 btc_snapshot.py --json
 | `--symbol` | `BTCUSDT` | Trading pair. Accepts compact (`ETHUSDT`) or dashed (`ETH-USDT`) forms. |
 | `--exchange` | `auto` | `auto` (Bybit, then OKX), or force `bybit` / `okx`. |
 | `--json` | off | Print a JSON object instead of the aligned table. |
+| `--csv` | off | Print a CSV header plus one data row (mutually exclusive with `--json`). |
+| `--no-header` | off | With `--csv`, print only the data row so it can be appended to an existing file. |
 
 ```bash
 python3 btc_snapshot.py --symbol ETHUSDT
 python3 btc_snapshot.py --exchange okx --json
+```
+
+### Logging a time series to CSV
+
+`--csv` uses a stable column order (the same keys as the JSON output), so repeated runs can be appended into one file for later analysis in a spreadsheet or pandas. Empty cells mean the venue did not provide that value (for example, OKX quote-denominated open interest).
+
+```bash
+# Create the file with a header once, then append one row per run.
+python3 btc_snapshot.py --csv > btc_snapshots.csv
+python3 btc_snapshot.py --csv --no-header >> btc_snapshots.csv
+```
+
+Example cron entry that records a snapshot every 15 minutes (adjust the path to your checkout):
+
+```cron
+*/15 * * * * cd /path/to/btc-market-snapshot && python3 btc_snapshot.py --csv --no-header >> btc_snapshots.csv 2>> btc_snapshots.err
 ```
 
 Spread is reported both in quote currency and in basis points relative to the mid price: `(ask - bid) / mid * 10_000`.

@@ -9,6 +9,8 @@ OKX is used automatically if Bybit is unreachable. Standard library only.
 from __future__ import annotations
 
 import argparse
+import csv
+import io
 import json
 import sys
 import urllib.error
@@ -371,6 +373,26 @@ def snapshot_to_dict(snapshot: Snapshot) -> dict[str, Any]:
     return asdict(snapshot)
 
 
+CSV_FIELDS: tuple[str, ...] = tuple(Snapshot.__dataclass_fields__)
+
+
+def format_csv(snapshot: Snapshot, header: bool = True) -> str:
+    """Render a snapshot as CSV (optional header + one data row).
+
+    Column order follows the Snapshot dataclass and is stable, so rows from
+    repeated runs can be appended to one file to build a time series, e.g.
+    ``python3 btc_snapshot.py --csv --no-header >> btc.csv`` from cron.
+    Missing optional values (e.g. OKX quote open interest) become empty cells.
+    """
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=CSV_FIELDS, lineterminator="\n")
+    if header:
+        writer.writeheader()
+    row = {key: ("" if value is None else value) for key, value in snapshot_to_dict(snapshot).items()}
+    writer.writerow(row)
+    return buffer.getvalue().rstrip("\n")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description="Fetch a live BTC (or other USDT pair) market snapshot: "
@@ -387,17 +409,32 @@ def build_parser() -> argparse.ArgumentParser:
         default="auto",
         help="Venue to query (default: auto, Bybit then OKX fallback).",
     )
-    parser.add_argument(
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument(
         "--json",
         action="store_true",
         dest="as_json",
         help="Print a machine-readable JSON object instead of the table.",
     )
+    output.add_argument(
+        "--csv",
+        action="store_true",
+        dest="as_csv",
+        help="Print a CSV header and one data row (handy for logging a time series).",
+    )
+    parser.add_argument(
+        "--no-header",
+        action="store_true",
+        help="With --csv, omit the header row so output can be appended to an existing file.",
+    )
     return parser
 
 
 def main(argv: Optional[list[str]] = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    if args.no_header and not args.as_csv:
+        parser.error("--no-header can only be used with --csv")
     try:
         snapshot = fetch_snapshot(symbol=args.symbol, exchange=args.exchange)
     except SnapshotError as exc:
@@ -405,6 +442,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 1
     if args.as_json:
         print(json.dumps(snapshot_to_dict(snapshot), indent=2))
+    elif args.as_csv:
+        print(format_csv(snapshot, header=not args.no_header))
     else:
         print(format_snapshot(snapshot))
     return 0

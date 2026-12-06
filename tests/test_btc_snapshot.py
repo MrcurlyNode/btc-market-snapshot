@@ -460,6 +460,73 @@ class CliTests(unittest.TestCase):
         self.assertEqual(args.symbol, "BTCUSDT")
         self.assertEqual(args.exchange, "auto")
         self.assertFalse(args.as_json)
+        self.assertFalse(args.as_csv)
+        self.assertFalse(args.no_header)
+
+    def test_csv_flag_prints_header_and_row(self):
+        snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
+        buffer = io.StringIO()
+        with mock.patch.object(snap, "fetch_snapshot", return_value=snapshot):
+            with mock.patch("sys.stdout", buffer):
+                code = snap.main(["--csv"])
+        self.assertEqual(code, 0)
+        lines = buffer.getvalue().splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[0], ",".join(snap.CSV_FIELDS))
+        self.assertTrue(lines[1].startswith("bybit,BTCUSDT,"))
+
+    def test_csv_no_header_prints_single_row(self):
+        snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
+        buffer = io.StringIO()
+        with mock.patch.object(snap, "fetch_snapshot", return_value=snapshot):
+            with mock.patch("sys.stdout", buffer):
+                code = snap.main(["--csv", "--no-header"])
+        self.assertEqual(code, 0)
+        lines = buffer.getvalue().splitlines()
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("bybit,BTCUSDT,"))
+
+    def test_json_and_csv_are_mutually_exclusive(self):
+        with mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                snap.main(["--json", "--csv"])
+        self.assertEqual(ctx.exception.code, 2)
+
+    def test_no_header_requires_csv(self):
+        with mock.patch("sys.stderr", io.StringIO()):
+            with self.assertRaises(SystemExit) as ctx:
+                snap.main(["--no-header"])
+        self.assertEqual(ctx.exception.code, 2)
+
+
+class CsvFormattingTests(unittest.TestCase):
+    def test_round_trips_through_csv_reader(self):
+        import csv as csv_module
+
+        snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
+        rows = list(csv_module.DictReader(io.StringIO(snap.format_csv(snapshot))))
+        self.assertEqual(len(rows), 1)
+        expected = snap.snapshot_to_dict(snapshot)
+        self.assertEqual(set(rows[0]), set(expected))
+        self.assertEqual(rows[0]["exchange"], "bybit")
+        self.assertEqual(float(rows[0]["spot_price"]), expected["spot_price"])
+        self.assertEqual(float(rows[0]["funding_rate"]), expected["funding_rate"])
+        self.assertEqual(rows[0]["next_funding_time_utc"], expected["next_funding_time_utc"])
+
+    def test_none_values_become_empty_cells(self):
+        import csv as csv_module
+        import dataclasses
+
+        snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
+        snapshot = dataclasses.replace(snapshot, open_interest_quote=None)
+        row = next(csv_module.DictReader(io.StringIO(snap.format_csv(snapshot))))
+        self.assertEqual(row["open_interest_quote"], "")
+
+    def test_header_matches_dataclass_order(self):
+        snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
+        header = snap.format_csv(snapshot).splitlines()[0].split(",")
+        self.assertEqual(header, list(snap.Snapshot.__dataclass_fields__))
+        self.assertEqual(header[0], "exchange")
 
 
 if __name__ == "__main__":
