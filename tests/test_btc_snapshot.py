@@ -529,5 +529,63 @@ class CsvFormattingTests(unittest.TestCase):
         self.assertEqual(header[0], "exchange")
 
 
+class WatchModeTests(unittest.TestCase):
+    def _run(self, argv, fetch):
+        out, err = io.StringIO(), io.StringIO()
+        sleeps = []
+        with mock.patch.object(snap, "fetch_snapshot", side_effect=fetch):
+            with mock.patch.object(snap.time, "sleep", side_effect=sleeps.append):
+                with mock.patch("sys.stdout", out), mock.patch("sys.stderr", err):
+                    try:
+                        code = snap.main(argv)
+                    except SystemExit as exc:
+                        code = exc.code
+        return code, out.getvalue(), err.getvalue(), sleeps
+
+    def _snapshot(self):
+        return snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
+
+    def test_watch_count_fetches_n_times_and_sleeps_between(self):
+        shot = self._snapshot()
+        code, out, _, sleeps = self._run(["--watch", "2.5", "--count", "3"], [shot, shot, shot])
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("BTC Market Snapshot"), 3)
+        self.assertEqual(sleeps, [2.5, 2.5])
+
+    def test_watch_csv_prints_header_once(self):
+        shot = self._snapshot()
+        code, out, _, _ = self._run(["--watch", "1", "--count", "2", "--csv"], [shot, shot])
+        self.assertEqual(code, 0)
+        lines = out.strip().splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("exchange,symbol,"))
+        self.assertTrue(lines[1].startswith("bybit,BTCUSDT,"))
+        self.assertTrue(lines[2].startswith("bybit,BTCUSDT,"))
+
+    def test_watch_survives_transient_error_after_first_success(self):
+        shot = self._snapshot()
+        fetch = [shot, snap.SnapshotError("temporary"), shot]
+        code, out, err, _ = self._run(["--watch", "1", "--count", "3"], fetch)
+        self.assertEqual(code, 0)
+        self.assertEqual(out.count("BTC Market Snapshot"), 2)
+        self.assertIn("error: temporary", err)
+
+    def test_watch_first_error_exits_nonzero(self):
+        code, _, err, sleeps = self._run(["--watch", "1", "--count", "3"], [snap.SnapshotError("down")])
+        self.assertEqual(code, 1)
+        self.assertIn("error: down", err)
+        self.assertEqual(sleeps, [])
+
+    def test_count_requires_watch(self):
+        code, _, err, _ = self._run(["--count", "2"], [])
+        self.assertEqual(code, 2)
+        self.assertIn("--count requires --watch", err)
+
+    def test_watch_rejects_non_positive_values(self):
+        for argv in (["--watch", "0"], ["--watch", "-1"], ["--watch", "1", "--count", "0"]):
+            code, _, _, _ = self._run(argv, [])
+            self.assertEqual(code, 2, argv)
+
+
 if __name__ == "__main__":
     unittest.main()

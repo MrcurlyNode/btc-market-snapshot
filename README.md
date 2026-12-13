@@ -75,6 +75,8 @@ python3 btc_snapshot.py --json
 | `--json` | off | Print a JSON object instead of the aligned table. |
 | `--csv` | off | Print a CSV header plus one data row (mutually exclusive with `--json`). |
 | `--no-header` | off | With `--csv`, print only the data row so it can be appended to an existing file. |
+| `--watch SECONDS` | off | Refresh every SECONDS (> 0) until interrupted with Ctrl-C. A failed refresh is reported on stderr and the loop continues. |
+| `--count N` | unlimited | With `--watch`, stop after N snapshots. |
 
 ```bash
 python3 btc_snapshot.py --symbol ETHUSDT
@@ -95,6 +97,13 @@ Example cron entry that records a snapshot every 15 minutes (adjust the path to 
 
 ```cron
 */15 * * * * cd /path/to/btc-market-snapshot && python3 btc_snapshot.py --csv --no-header >> btc_snapshots.csv 2>> btc_snapshots.err
+```
+
+Watch mode refreshes in place of re-running the command by hand:
+
+```bash
+python3 btc_snapshot.py --watch 30                       # table every 30 seconds
+python3 btc_snapshot.py --watch 60 --count 10 --csv      # 10 CSV rows, header printed once
 ```
 
 Spread is reported both in quote currency and in basis points relative to the mid price: `(ask - bid) / mid * 10_000`.

@@ -13,6 +13,7 @@ import csv
 import io
 import json
 import sys
+import time
 import urllib.error
 import urllib.request
 from dataclasses import asdict, dataclass
@@ -427,7 +428,53 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="With --csv, omit the header row so output can be appended to an existing file.",
     )
+    parser.add_argument(
+        "--watch",
+        type=_positive_float,
+        metavar="SECONDS",
+        help="Refresh the snapshot every SECONDS until interrupted (Ctrl-C).",
+    )
+    parser.add_argument(
+        "--count",
+        type=_positive_int,
+        metavar="N",
+        help="With --watch, stop after N snapshots.",
+    )
     return parser
+
+
+def _emit(snapshot: Snapshot, args: argparse.Namespace, first: bool) -> None:
+    """Print one snapshot in the selected format."""
+    if args.as_json:
+        print(json.dumps(snapshot_to_dict(snapshot), indent=2))
+    elif args.as_csv:
+        # Only the first row of a watch session carries the header.
+        print(format_csv(snapshot, header=first and not args.no_header))
+    else:
+        if not first:
+            print()
+        print(format_snapshot(snapshot))
+    sys.stdout.flush()
+
+
+def _positive_float(text: str) -> float:
+    try:
+        value = float(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid number: {text!r}") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return value
+
+
+def _positive_int(text: str) -> int:
+    try:
+        value = int(text)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"invalid integer: {text!r}") from None
+    if value <= 0:
+        raise argparse.ArgumentTypeError("must be greater than 0")
+    return value
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -435,18 +482,28 @@ def main(argv: Optional[list[str]] = None) -> int:
     args = parser.parse_args(argv)
     if args.no_header and not args.as_csv:
         parser.error("--no-header can only be used with --csv")
-    try:
-        snapshot = fetch_snapshot(symbol=args.symbol, exchange=args.exchange)
-    except SnapshotError as exc:
-        print(f"error: {exc}", file=sys.stderr)
-        return 1
-    if args.as_json:
-        print(json.dumps(snapshot_to_dict(snapshot), indent=2))
-    elif args.as_csv:
-        print(format_csv(snapshot, header=not args.no_header))
-    else:
-        print(format_snapshot(snapshot))
-    return 0
+    if args.count is not None and args.watch is None:
+        parser.error("--count requires --watch")
+
+    iteration = 0
+    while True:
+        iteration += 1
+        try:
+            snapshot = fetch_snapshot(symbol=args.symbol, exchange=args.exchange)
+        except SnapshotError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            if args.watch is None or iteration == 1:
+                return 1
+            # In watch mode a transient failure should not end the session.
+            snapshot = None
+        if snapshot is not None:
+            _emit(snapshot, args, first=iteration == 1)
+        if args.watch is None or (args.count is not None and iteration >= args.count):
+            return 0
+        try:
+            time.sleep(args.watch)
+        except KeyboardInterrupt:
+            return 0
 
 
 if __name__ == "__main__":
