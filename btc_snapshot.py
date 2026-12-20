@@ -50,6 +50,7 @@ class Snapshot:
     ask: float
     spread: float
     spread_bps: float
+    basis_bps: float
 
 
 def normalize_symbol(symbol: str) -> tuple[str, str]:
@@ -152,6 +153,18 @@ def _first_list_item(payload: dict[str, Any], list_key: str, source: str) -> dic
     return item
 
 
+def basis_bps(spot: float, mark: float) -> float:
+    """Return the perpetual premium (mark vs spot) in basis points.
+
+    Positive values mean the perp trades above spot (longs paying up);
+    negative values mean it trades at a discount. Computed as
+    (mark - spot) / spot * 10_000.
+    """
+    if spot <= 0 or mark <= 0:
+        raise SnapshotError("Spot and mark prices must be positive to compute basis.")
+    return (mark - spot) / spot * 10_000.0
+
+
 def parse_bybit(spot: dict[str, Any], perp: dict[str, Any], symbol: str) -> Snapshot:
     """Build a Snapshot from Bybit v5 spot + linear ticker payloads."""
     if spot.get("retCode") != 0:
@@ -169,13 +182,15 @@ def parse_bybit(spot: dict[str, Any], perp: dict[str, Any], symbol: str) -> Snap
     # Bybit price24hPcnt is a fraction (-0.0891 == -8.91%).
     change_pct = to_float(spot_row.get("price24hPcnt"), "price24hPcnt") * 100.0
     oi_quote = optional_float(perp_row.get("openInterestValue"))
+    spot_price = to_float(spot_row.get("lastPrice"), "lastPrice")
+    mark_price = to_float(perp_row.get("markPrice"), "markPrice")
 
     return Snapshot(
         exchange="bybit",
         symbol=symbol,
         fetched_at_utc=now_utc(),
-        spot_price=to_float(spot_row.get("lastPrice"), "lastPrice"),
-        mark_price=to_float(perp_row.get("markPrice"), "markPrice"),
+        spot_price=spot_price,
+        mark_price=mark_price,
         change_24h_pct=change_pct,
         volume_24h_base=to_float(spot_row.get("volume24h"), "volume24h"),
         volume_24h_quote=to_float(spot_row.get("turnover24h"), "turnover24h"),
@@ -187,6 +202,7 @@ def parse_bybit(spot: dict[str, Any], perp: dict[str, Any], symbol: str) -> Snap
         ask=ask,
         spread=spread,
         spread_bps=bps,
+        basis_bps=basis_bps(spot_price, mark_price),
     )
 
 
@@ -222,6 +238,8 @@ def parse_okx(
         raise SnapshotError("OKX open24h is zero; cannot compute 24h change.")
     change_pct = ((last - open_24h) / open_24h) * 100.0
 
+    mark_price = to_float(mark_row.get("markPx"), "markPx")
+
     # Prefer the scheduled funding time; fall back to next period.
     funding_time = funding_row.get("fundingTime") or funding_row.get("nextFundingTime")
 
@@ -230,7 +248,7 @@ def parse_okx(
         symbol=symbol,
         fetched_at_utc=now_utc(),
         spot_price=last,
-        mark_price=to_float(mark_row.get("markPx"), "markPx"),
+        mark_price=mark_price,
         change_24h_pct=change_pct,
         volume_24h_base=to_float(spot_row.get("vol24h"), "vol24h"),
         volume_24h_quote=to_float(spot_row.get("volCcy24h"), "volCcy24h"),
@@ -242,6 +260,7 @@ def parse_okx(
         ask=ask,
         spread=spread,
         spread_bps=bps,
+        basis_bps=basis_bps(last, mark_price),
     )
 
 
@@ -339,6 +358,7 @@ def format_snapshot(snapshot: Snapshot) -> str:
         ("", ""),
         ("Spot price", f"{_fmt_price(snapshot.spot_price)} USDT"),
         ("Mark price", f"{_fmt_price(snapshot.mark_price)} USDT"),
+        ("Perp basis", f"{snapshot.basis_bps:+.2f} bps  (mark vs spot)"),
         ("24h change", change_text),
         ("24h volume", f"{_fmt_qty(snapshot.volume_24h_base)} {_base_asset(snapshot.symbol)}  ({quote_vol})"),
         ("", ""),

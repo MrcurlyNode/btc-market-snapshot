@@ -193,6 +193,23 @@ class SpreadTests(unittest.TestCase):
             snap.spread_bps(101, 100)
 
 
+class BasisTests(unittest.TestCase):
+    def test_premium_is_positive(self):
+        self.assertAlmostEqual(snap.basis_bps(50000.0, 50025.0), 5.0)
+
+    def test_discount_is_negative(self):
+        self.assertAlmostEqual(snap.basis_bps(50000.0, 49950.0), -10.0)
+
+    def test_flat_is_zero(self):
+        self.assertEqual(snap.basis_bps(100.0, 100.0), 0.0)
+
+    def test_rejects_non_positive_prices(self):
+        with self.assertRaises(snap.SnapshotError):
+            snap.basis_bps(0, 100)
+        with self.assertRaises(snap.SnapshotError):
+            snap.basis_bps(100, -1)
+
+
 class ParseBybitTests(unittest.TestCase):
     def test_parses_core_fields(self):
         result = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
@@ -211,6 +228,7 @@ class ParseBybitTests(unittest.TestCase):
         self.assertEqual(result.ask, 54005.4)
         self.assertAlmostEqual(result.spread, 5.4)
         self.assertAlmostEqual(result.spread_bps, (5.4 / 54002.7) * 10_000)
+        self.assertAlmostEqual(result.basis_bps, (54010.0 - 54002.7) / 54002.7 * 10_000)
         self.assertTrue(result.fetched_at_utc.endswith("UTC"))
 
     def test_retcode_error(self):
@@ -251,6 +269,7 @@ class ParseOkxTests(unittest.TestCase):
         self.assertEqual(result.bid, 54099.0)
         self.assertEqual(result.ask, 54101.0)
         self.assertAlmostEqual(result.spread, 2.0)
+        self.assertAlmostEqual(result.basis_bps, (54110.5 - 54100.0) / 54100.0 * 10_000)
 
     def test_error_code(self):
         bad = {"code": "51001", "data": [], "msg": "Instrument doesn't exist"}
@@ -297,6 +316,8 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("54,005.40", text)
         self.assertIn("1.00 bps", text)
         self.assertIn("2.10B USDT", text)
+        self.assertIn("Perp basis", text)
+        self.assertIn("+1.35 bps", text)
 
     def test_non_btc_title(self):
         snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "ETHUSDT")
@@ -324,6 +345,7 @@ class FormattingTests(unittest.TestCase):
             "ask",
             "spread",
             "spread_bps",
+            "basis_bps",
             "fetched_at_utc",
         ):
             self.assertIn(key, decoded)

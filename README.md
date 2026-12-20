@@ -1,6 +1,6 @@
 # btc-market-snapshot
 
-A zero-dependency Python 3 CLI that prints a live Bitcoin (or any USDT/USDC pair) market snapshot: spot and mark price, 24h change and volume, perpetual funding rate, open interest, and the best bid/ask spread.
+A zero-dependency Python 3 CLI that prints a live Bitcoin (or any USDT/USDC pair) market snapshot: spot and mark price, perp basis (premium vs spot), 24h change and volume, perpetual funding rate, open interest, and the best bid/ask spread.
 
 Bybit is queried first. If Bybit is unreachable or returns an error, the tool automatically falls back to OKX so it keeps working across regions.
 
@@ -28,6 +28,7 @@ Fetched (UTC)   2026-12-03 21:36:12 UTC
 
 Spot price      54,002.70 USDT
 Mark price      54,010.00 USDT
+Perp basis      +1.35 bps  (mark vs spot)
 24h change      -10.00%
 24h volume      40,000.25 BTC  (2.10B USDT)
 
@@ -62,7 +63,8 @@ python3 btc_snapshot.py --json
   "bid": 54000.0,
   "ask": 54005.4,
   "spread": 5.4,
-  "spread_bps": 1.0
+  "spread_bps": 1.0,
+  "basis_bps": 1.35
 }
 ```
 
@@ -105,6 +107,10 @@ Watch mode refreshes in place of re-running the command by hand:
 python3 btc_snapshot.py --watch 30                       # table every 30 seconds
 python3 btc_snapshot.py --watch 60 --count 10 --csv      # 10 CSV rows, header printed once
 ```
+
+Perp basis is the premium of the perpetual mark price over spot, in basis points: (mark - spot) / spot * 10_000. A positive value means the perp trades above spot (longs are paying up); a negative value means it trades at a discount. Read it together with the funding rate: funding settles periodically, while basis shows the premium right now.
+
+> Note: basis_bps was added as the last CSV column. If you are appending to a CSV file created by an older version, start a new file (or add the column to the old header) so the columns line up.
 
 Spread is reported both in quote currency and in basis points relative to the mid price: `(ask - bid) / mid * 10_000`.
 
