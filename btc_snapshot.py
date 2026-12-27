@@ -51,6 +51,8 @@ class Snapshot:
     spread: float
     spread_bps: float
     basis_bps: float
+    funding_interval_hours: Optional[float] = None
+    funding_rate_annualized_pct: Optional[float] = None
 
 
 def normalize_symbol(symbol: str) -> tuple[str, str]:
@@ -165,8 +167,53 @@ def basis_bps(spot: float, mark: float) -> float:
     return (mark - spot) / spot * 10_000.0
 
 
-def parse_bybit(spot: dict[str, Any], perp: dict[str, Any], symbol: str) -> Snapshot:
-    """Build a Snapshot from Bybit v5 spot + linear ticker payloads."""
+def annualized_funding_pct(rate: float, interval_hours: Optional[float]) -> Optional[float]:
+    """Return the simple (non-compounded) annualized funding rate in percent.
+
+    ``rate`` is the per-interval funding fraction (0.0001 == 0.01%) and
+    ``interval_hours`` is how often it settles (8 for most majors, 4 or 1 for
+    some altcoins). The rate is multiplied by the number of settlements in a
+    365-day year. Returns None when the interval is unknown or not positive.
+    """
+    if interval_hours is None or interval_hours <= 0:
+        return None
+    periods_per_year = 365.0 * 24.0 / interval_hours
+    return rate * periods_per_year * 100.0
+
+
+def bybit_funding_interval_hours(instrument: Optional[dict[str, Any]]) -> Optional[float]:
+    """Read fundingInterval (minutes) from a Bybit v5 instruments-info payload."""
+    if not isinstance(instrument, dict) or instrument.get("retCode") != 0:
+        return None
+    items = (instrument.get("result") or {}).get("list")
+    if not isinstance(items, list) or not items or not isinstance(items[0], dict):
+        return None
+    minutes = optional_float(items[0].get("fundingInterval"))
+    if minutes is None or minutes <= 0:
+        return None
+    return minutes / 60.0
+
+
+def okx_funding_interval_hours(funding_row: dict[str, Any]) -> Optional[float]:
+    """Infer the OKX funding interval from fundingTime and nextFundingTime (ms)."""
+    current = optional_float(funding_row.get("fundingTime"))
+    upcoming = optional_float(funding_row.get("nextFundingTime"))
+    if current is None or upcoming is None or upcoming <= current:
+        return None
+    return (upcoming - current) / 3_600_000.0
+
+
+def parse_bybit(
+    spot: dict[str, Any],
+    perp: dict[str, Any],
+    symbol: str,
+    instrument: Optional[dict[str, Any]] = None,
+) -> Snapshot:
+    """Build a Snapshot from Bybit v5 spot + linear ticker payloads.
+
+    ``instrument`` is the optional linear instruments-info payload, used only
+    to read the funding interval for the annualized funding rate.
+    """
     if spot.get("retCode") != 0:
         raise SnapshotError(f"Bybit spot error: {spot.get('retMsg', 'unknown')}")
     if perp.get("retCode") != 0:
@@ -184,6 +231,8 @@ def parse_bybit(spot: dict[str, Any], perp: dict[str, Any], symbol: str) -> Snap
     oi_quote = optional_float(perp_row.get("openInterestValue"))
     spot_price = to_float(spot_row.get("lastPrice"), "lastPrice")
     mark_price = to_float(perp_row.get("markPrice"), "markPrice")
+    funding_rate = to_float(perp_row.get("fundingRate"), "fundingRate")
+    interval_hours = bybit_funding_interval_hours(instrument)
 
     return Snapshot(
         exchange="bybit",
@@ -194,7 +243,7 @@ def parse_bybit(spot: dict[str, Any], perp: dict[str, Any], symbol: str) -> Snap
         change_24h_pct=change_pct,
         volume_24h_base=to_float(spot_row.get("volume24h"), "volume24h"),
         volume_24h_quote=to_float(spot_row.get("turnover24h"), "turnover24h"),
-        funding_rate=to_float(perp_row.get("fundingRate"), "fundingRate"),
+        funding_rate=funding_rate,
         next_funding_time_utc=ms_to_utc(perp_row.get("nextFundingTime"), "nextFundingTime"),
         open_interest_base=to_float(perp_row.get("openInterest"), "openInterest"),
         open_interest_quote=oi_quote,
@@ -203,6 +252,8 @@ def parse_bybit(spot: dict[str, Any], perp: dict[str, Any], symbol: str) -> Snap
         spread=spread,
         spread_bps=bps,
         basis_bps=basis_bps(spot_price, mark_price),
+        funding_interval_hours=interval_hours,
+        funding_rate_annualized_pct=annualized_funding_pct(funding_rate, interval_hours),
     )
 
 
@@ -242,6 +293,8 @@ def parse_okx(
 
     # Prefer the scheduled funding time; fall back to next period.
     funding_time = funding_row.get("fundingTime") or funding_row.get("nextFundingTime")
+    funding_rate = to_float(funding_row.get("fundingRate"), "fundingRate")
+    interval_hours = okx_funding_interval_hours(funding_row)
 
     return Snapshot(
         exchange="okx",
@@ -252,7 +305,7 @@ def parse_okx(
         change_24h_pct=change_pct,
         volume_24h_base=to_float(spot_row.get("vol24h"), "vol24h"),
         volume_24h_quote=to_float(spot_row.get("volCcy24h"), "volCcy24h"),
-        funding_rate=to_float(funding_row.get("fundingRate"), "fundingRate"),
+        funding_rate=funding_rate,
         next_funding_time_utc=ms_to_utc(funding_time, "fundingTime"),
         open_interest_base=to_float(oi_row.get("oiCcy"), "oiCcy"),
         open_interest_quote=optional_float(oi_row.get("oiUsd")),
@@ -261,6 +314,8 @@ def parse_okx(
         spread=spread,
         spread_bps=bps,
         basis_bps=basis_bps(last, mark_price),
+        funding_interval_hours=interval_hours,
+        funding_rate_annualized_pct=annualized_funding_pct(funding_rate, interval_hours),
     )
 
 
@@ -271,7 +326,14 @@ def fetch_bybit(symbol_compact: str) -> Snapshot:
     perp = fetch_json(
         f"{BYBIT_BASE}/v5/market/tickers?category=linear&symbol={symbol_compact}"
     )
-    return parse_bybit(spot, perp, symbol_compact)
+    # The funding interval is a nice-to-have: never fail the snapshot over it.
+    try:
+        instrument = fetch_json(
+            f"{BYBIT_BASE}/v5/market/instruments-info?category=linear&symbol={symbol_compact}"
+        )
+    except SnapshotError:
+        instrument = None
+    return parse_bybit(spot, perp, symbol_compact, instrument)
 
 
 def fetch_okx(symbol_compact: str, symbol_dashed: str) -> Snapshot:
@@ -341,6 +403,15 @@ def _fmt_funding(rate: float) -> str:
     return f"{rate * 100:.4f}%  ({rate:.8f})"
 
 
+def _fmt_annualized(snapshot: Snapshot) -> str:
+    if snapshot.funding_rate_annualized_pct is None or snapshot.funding_interval_hours is None:
+        return "n/a  (funding interval unknown)"
+    return (
+        f"{snapshot.funding_rate_annualized_pct:+.2f}%  "
+        f"(every {snapshot.funding_interval_hours:g}h, simple APR)"
+    )
+
+
 def format_snapshot(snapshot: Snapshot) -> str:
     """Render a human-readable, aligned terminal table."""
     change = snapshot.change_24h_pct
@@ -363,6 +434,7 @@ def format_snapshot(snapshot: Snapshot) -> str:
         ("24h volume", f"{_fmt_qty(snapshot.volume_24h_base)} {_base_asset(snapshot.symbol)}  ({quote_vol})"),
         ("", ""),
         ("Funding rate", _fmt_funding(snapshot.funding_rate)),
+        ("Funding APR", _fmt_annualized(snapshot)),
         ("Next funding", snapshot.next_funding_time_utc),
         ("Open interest", oi_line),
         ("", ""),

@@ -210,7 +210,66 @@ class BasisTests(unittest.TestCase):
             snap.basis_bps(100, -1)
 
 
+BYBIT_INSTRUMENT = {
+    "retCode": 0,
+    "retMsg": "OK",
+    "result": {
+        "category": "linear",
+        "list": [{"symbol": "BTCUSDT", "fundingInterval": 480}],
+    },
+}
+
+
+class FundingAnnualizationTests(unittest.TestCase):
+    def test_eight_hour_interval(self):
+        # 0.01% every 8h -> 3 settlements/day * 365 days = 10.95% APR.
+        self.assertAlmostEqual(snap.annualized_funding_pct(0.0001, 8), 10.95)
+
+    def test_shorter_interval_scales_up(self):
+        self.assertAlmostEqual(snap.annualized_funding_pct(0.0001, 4), 21.9)
+        self.assertAlmostEqual(snap.annualized_funding_pct(0.0001, 1), 87.6)
+
+    def test_negative_rate_stays_negative(self):
+        self.assertAlmostEqual(snap.annualized_funding_pct(-0.00005, 8), -5.475)
+
+    def test_unknown_or_invalid_interval(self):
+        self.assertIsNone(snap.annualized_funding_pct(0.0001, None))
+        self.assertIsNone(snap.annualized_funding_pct(0.0001, 0))
+        self.assertIsNone(snap.annualized_funding_pct(0.0001, -8))
+
+    def test_bybit_interval_from_minutes(self):
+        self.assertEqual(snap.bybit_funding_interval_hours(BYBIT_INSTRUMENT), 8.0)
+
+    def test_bybit_interval_missing_or_error(self):
+        self.assertIsNone(snap.bybit_funding_interval_hours(None))
+        self.assertIsNone(snap.bybit_funding_interval_hours({"retCode": 10001, "retMsg": "bad"}))
+        self.assertIsNone(snap.bybit_funding_interval_hours({"retCode": 0, "result": {"list": []}}))
+        self.assertIsNone(
+            snap.bybit_funding_interval_hours({"retCode": 0, "result": {"list": [{"fundingInterval": "0"}]}})
+        )
+
+    def test_okx_interval_from_timestamps(self):
+        self.assertEqual(snap.okx_funding_interval_hours(OKX_FUNDING["data"][0]), 8.0)
+
+    def test_okx_interval_missing_or_inverted(self):
+        self.assertIsNone(snap.okx_funding_interval_hours({"fundingTime": "", "nextFundingTime": "1796342400000"}))
+        self.assertIsNone(
+            snap.okx_funding_interval_hours({"fundingTime": "1796371200000", "nextFundingTime": "1796342400000"})
+        )
+
+
 class ParseBybitTests(unittest.TestCase):
+    def test_annualized_funding_with_instrument(self):
+        result = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT", BYBIT_INSTRUMENT)
+        self.assertEqual(result.funding_interval_hours, 8.0)
+        # 0.005% every 8h -> 5.475% simple APR.
+        self.assertAlmostEqual(result.funding_rate_annualized_pct, 5.475)
+
+    def test_annualized_funding_without_instrument(self):
+        result = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
+        self.assertIsNone(result.funding_interval_hours)
+        self.assertIsNone(result.funding_rate_annualized_pct)
+
     def test_parses_core_fields(self):
         result = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT")
         self.assertEqual(result.exchange, "bybit")
@@ -286,6 +345,11 @@ class ParseOkxTests(unittest.TestCase):
         with self.assertRaises(snap.SnapshotError):
             snap.parse_okx(spot, OKX_MARK, OKX_FUNDING, OKX_OI, "BTCUSDT")
 
+    def test_annualized_funding_from_okx_timestamps(self):
+        result = snap.parse_okx(OKX_SPOT, OKX_MARK, OKX_FUNDING, OKX_OI, "BTCUSDT")
+        self.assertEqual(result.funding_interval_hours, 8.0)
+        self.assertAlmostEqual(result.funding_rate_annualized_pct, 10.95)
+
     def test_falls_back_to_next_funding_time(self):
         funding = {
             "code": "0",
@@ -319,6 +383,18 @@ class FormattingTests(unittest.TestCase):
         self.assertIn("Perp basis", text)
         self.assertIn("+1.35 bps", text)
 
+    def test_table_shows_funding_apr(self):
+        snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "BTCUSDT", BYBIT_INSTRUMENT)
+        text = snap.format_snapshot(snapshot)
+        self.assertIn("Funding APR", text)
+        self.assertIn("+5.47%", text)
+        self.assertIn("every 8h", text)
+
+    def test_table_funding_apr_unknown_interval(self):
+        text = snap.format_snapshot(self.snapshot)
+        self.assertIn("Funding APR", text)
+        self.assertIn("n/a", text)
+
     def test_non_btc_title(self):
         snapshot = snap.parse_bybit(BYBIT_SPOT, BYBIT_PERP, "ETHUSDT")
         text = snap.format_snapshot(snapshot)
@@ -346,6 +422,8 @@ class FormattingTests(unittest.TestCase):
             "spread",
             "spread_bps",
             "basis_bps",
+            "funding_interval_hours",
+            "funding_rate_annualized_pct",
             "fetched_at_utc",
         ):
             self.assertIn(key, decoded)
@@ -417,6 +495,8 @@ class FetchJsonAndFallbackTests(unittest.TestCase):
 
     def test_auto_uses_bybit_when_available(self):
         def fake_fetch_json(url: str, timeout: int = 10):
+            if "instruments-info" in url:
+                return BYBIT_INSTRUMENT
             if "category=spot" in url:
                 return BYBIT_SPOT
             if "category=linear" in url:
@@ -426,6 +506,22 @@ class FetchJsonAndFallbackTests(unittest.TestCase):
         with mock.patch.object(snap, "fetch_json", side_effect=fake_fetch_json):
             result = snap.fetch_snapshot("BTCUSDT", exchange="auto")
         self.assertEqual(result.exchange, "bybit")
+        self.assertEqual(result.funding_interval_hours, 8.0)
+
+    def test_bybit_instrument_failure_does_not_break_snapshot(self):
+        def fake_fetch_json(url: str, timeout: int = 10):
+            if "instruments-info" in url:
+                raise snap.SnapshotError("instrument endpoint down")
+            if "category=spot" in url:
+                return BYBIT_SPOT
+            if "category=linear" in url:
+                return BYBIT_PERP
+            raise AssertionError(f"OKX should not be called: {url}")
+
+        with mock.patch.object(snap, "fetch_json", side_effect=fake_fetch_json):
+            result = snap.fetch_snapshot("BTCUSDT", exchange="bybit")
+        self.assertEqual(result.exchange, "bybit")
+        self.assertIsNone(result.funding_rate_annualized_pct)
 
     def test_all_venues_fail(self):
         with mock.patch.object(snap, "fetch_json", side_effect=snap.SnapshotError("down")):

@@ -1,6 +1,6 @@
 # btc-market-snapshot
 
-A zero-dependency Python 3 CLI that prints a live Bitcoin (or any USDT/USDC pair) market snapshot: spot and mark price, perp basis (premium vs spot), 24h change and volume, perpetual funding rate, open interest, and the best bid/ask spread.
+A zero-dependency Python 3 CLI that prints a live Bitcoin (or any USDT/USDC pair) market snapshot: spot and mark price, perp basis (premium vs spot), 24h change and volume, perpetual funding rate (raw and annualized), open interest, and the best bid/ask spread.
 
 Bybit is queried first. If Bybit is unreachable or returns an error, the tool automatically falls back to OKX so it keeps working across regions.
 
@@ -33,6 +33,7 @@ Perp basis      +1.35 bps  (mark vs spot)
 24h volume      40,000.25 BTC  (2.10B USDT)
 
 Funding rate    0.0050%  (0.00005000)
+Funding APR     +5.47%  (every 8h, simple APR)
 Next funding    2026-12-04 00:00:00 UTC
 Open interest   75,000.50 BTC  (4.05B USDT)
 
@@ -64,7 +65,9 @@ python3 btc_snapshot.py --json
   "ask": 54005.4,
   "spread": 5.4,
   "spread_bps": 1.0,
-  "basis_bps": 1.35
+  "basis_bps": 1.35,
+  "funding_interval_hours": 8.0,
+  "funding_rate_annualized_pct": 5.475
 }
 ```
 
@@ -112,6 +115,10 @@ Perp basis is the premium of the perpetual mark price over spot, in basis points
 
 > Note: basis_bps was added as the last CSV column. If you are appending to a CSV file created by an older version, start a new file (or add the column to the old header) so the columns line up.
 
+Funding APR annualizes the current funding rate so different venues and symbols can be compared on one scale: funding_rate * (365 * 24 / interval_hours) * 100. It is a simple (non-compounded) rate that assumes the current rate stays constant, so treat it as a carry indicator, not a forecast. The funding interval is read from Bybit's instruments-info endpoint (fundingInterval, in minutes) or inferred from OKX's fundingTime and nextFundingTime. Most majors settle every 8h, but some altcoins settle every 4h or 1h, which is why the interval matters. If the interval cannot be determined, both fields are null in JSON, empty in CSV, and shown as n/a in the table.
+
+> Note: funding_interval_hours and funding_rate_annualized_pct were added as the last two CSV columns. Start a new CSV file (or extend the old header) when upgrading from an older version.
+
 Spread is reported both in quote currency and in basis points relative to the mid price: `(ask - bid) / mid * 10_000`.
 
 Funding timestamps are always shown in UTC.
@@ -126,7 +133,7 @@ python3 -m unittest discover -s tests -v
 
 ## How it works
 
-1. **Bybit (primary)** — one spot ticker and one linear perpetual ticker cover last/mark price, 24h change, volume, funding, next funding time, open interest, and the top of book.
+1. **Bybit (primary)** — one spot ticker and one linear perpetual ticker cover last/mark price, 24h change, volume, funding, next funding time, open interest, and the top of book. The linear instruments-info endpoint supplies the funding interval; if that call fails, the snapshot is still returned without the annualized funding fields.
 2. **OKX (fallback)** — spot ticker, mark price, funding rate, and open interest endpoints are combined into the same snapshot shape.
 
 Public market-data endpoints only. No API keys and no account data.
